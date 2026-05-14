@@ -373,13 +373,10 @@ extension Schedule {
     }
     
     /// Returns the date range a connector should fetch on this refresh.
-    /// HSE: 4 weeks ahead from current week. CU: ignored (always whole semester).
+    /// Must cover at least as much as expansionRange(), because save() does
+    /// a full delete-replace — any rules outside this window would be lost.
     private func refreshRange(for university: University) -> DateInterval {
-        let calendar = Calendar.current
-        let now = Date()
-        let startOfWeek = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? now
-        let end = calendar.date(byAdding: .weekOfYear, value: 4, to: startOfWeek) ?? now
-        return DateInterval(start: startOfWeek, end: end)
+        return expansionRange()
     }
     
     /// Maps refresh errors to backoff state. Rethrows critical ones, swallows transient.

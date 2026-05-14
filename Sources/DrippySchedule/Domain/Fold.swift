@@ -49,8 +49,12 @@ enum Fold {
     /// Two events with the same signature represent the same recurring lesson;
     /// differing signatures mean structurally different lessons.
     ///
-    /// Lecturers intentionally excluded - substituting a lecturer for one
-    /// session is metadata, not a structural change.
+    /// Must match the fields used by Rule.id, otherwise two events that the
+    /// folder treats as different (and produces two Rules for) will collide
+    /// on Rule.id in CoreData and one will be silently overwritten by the
+    /// merge policy. Lecturers and auditorium are intentionally excluded —
+    /// a substitute lecturer or a room change for one session is metadata,
+    /// not a structural change to the recurring lesson.
     private struct Signature: Hashable {
         let university: University
         let courseId: String
@@ -58,7 +62,6 @@ enum Fold {
         let dayOfWeek: Int
         let startTime: TimeOfDay
         let endTime: TimeOfDay
-        let auditorium: String?
     }
     
     
@@ -103,8 +106,7 @@ enum Fold {
                 kind: kind,
                 dayOfWeek: isoWeekday,
                 startTime: TimeOfDay(hour: startHour, minute: startMinute),
-                endTime: TimeOfDay(hour: endHour, minute: endMinute),
-                auditorium: dto.auditorium?.lowercased()
+                endTime: TimeOfDay(hour: endHour, minute: endMinute)
             )
             self.date = lessonDay
             self.startUTC = startUTC

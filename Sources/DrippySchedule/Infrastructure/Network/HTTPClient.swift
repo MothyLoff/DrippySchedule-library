@@ -65,7 +65,7 @@ final class HTTPClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await uncancellableData(for: request)
         } catch let urlError as URLError {
             Log.network.error("HTTPClient.rawSend: urlError code = \(urlError.code.rawValue)")
             throw HTTPError(urlError: urlError)
@@ -74,13 +74,31 @@ final class HTTPClient: Sendable {
             throw HTTPError.network(underlying: error)
         }
         Log.core.debug("HTTPClient.rawSend: got (data, response)")
-        
+
         guard let http = response as? HTTPURLResponse else {
             Log.core.debug("HTTPClient.rawSend: HTTPError.other(statusCode: -1)")
             throw HTTPError.other(statusCode: -1)
         }
-        
+
         return (data, http)
+    }
+
+    // Uses the callback-based dataTask API which does not participate in
+    // Swift concurrency cooperative cancellation. This prevents SwiftUI
+    // .task/.refreshable cancellation from killing in-flight requests.
+    private func uncancellableData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, URLResponse), any Error>) in
+            let task = self.session.dataTask(with: request) { data, response, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let data, let response {
+                    continuation.resume(returning: (data, response))
+                } else {
+                    continuation.resume(throwing: URLError(.unknown))
+                }
+            }
+            task.resume()
+        }
     }
     
     

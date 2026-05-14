@@ -218,22 +218,34 @@ actor HSEConnector: Connector {
         }
         Log.core.debug("fetchRules: got post guards")
         
-        // HSE returns lessons per week. We fetch all weeks intersecting the range.
+        // HSE returns lessons per week. We fetch all weeks intersecting the range
+        // in parallel — fetching 30+ weeks sequentially takes ~15s.
         let weeks = Self.mondays(in: range)
-        var allLessons: [HSELessonDTO] = []
-        
-        Log.core.debug("fetchRules: pre appending")
-        
-        for monday in weeks {
-            let lessons = try await fetchLessons(
-                startingFromMonday: monday,
-                email: profile.email,
-                accessToken: tokens.accessToken
-            )
-            allLessons.append(contentsOf: lessons)
+        let email = profile.email
+        let accessToken = tokens.accessToken
+
+        Log.core.debug("fetchRules: pre appending, weeks=\(weeks.count)")
+
+        let allLessons: [HSELessonDTO] = try await withThrowingTaskGroup(
+            of: [HSELessonDTO].self
+        ) { group in
+            for monday in weeks {
+                group.addTask { [self] in
+                    try await self.fetchLessons(
+                        startingFromMonday: monday,
+                        email: email,
+                        accessToken: accessToken
+                    )
+                }
+            }
+            var collected: [HSELessonDTO] = []
+            for try await lessons in group {
+                collected.append(contentsOf: lessons)
+            }
+            return collected
         }
-        
-        Log.core.debug("fetchRules: got post appending")
+
+        Log.core.debug("fetchRules: got post appending, lessons=\(allLessons.count)")
         
         // Fold flat events into recurring rules.
         return Fold.fold(events: allLessons, university: .hse)

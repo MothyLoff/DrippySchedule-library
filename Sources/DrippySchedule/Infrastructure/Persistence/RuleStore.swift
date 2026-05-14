@@ -50,7 +50,14 @@ actor RuleStore {
                 universities.map(Self.universityKey)
             )
             let entities = try context.fetch(request)
-            return entities.compactMap { try? $0.toRule() }
+            return entities.compactMap { entity -> Rule? in
+                do {
+                    return try entity.toRule()
+                } catch {
+                    Log.core.error("RuleStore.load: dropped entity id=\(entity.id) — \(error)")
+                    return nil
+                }
+            }
         }
     }
 
