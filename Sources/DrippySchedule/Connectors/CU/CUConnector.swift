@@ -238,9 +238,12 @@ actor CUConnector: Connector {
             self.profile = try await fetchAccountMe()
             statusSubject.send(.ok)
         } catch ScheduleError.internalError {
-            // /api/account/me returns 401 if cookies are dead.
             statusSubject.send(.needsReauth(reason: .cookieExpired))
             throw ScheduleError.internalError(reason: "CU session dead")
+        } catch {
+            // Network errors, server errors, etc. — don't change auth status,
+            // just propagate so refresh retries later.
+            throw error
         }
     }
     

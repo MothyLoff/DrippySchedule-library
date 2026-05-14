@@ -97,22 +97,32 @@ actor RuleStore {
     // MARK: - Store loading
 
     /// Loads the persistent store on first call; subsequent calls return
-    /// immediately. Serialized by the actor so only one load ever happens.
+    /// immediately.
     private func ensureLoaded() async throws {
         guard !isLoaded else { return }
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            container.loadPersistentStores { [self] _, error in
-                if let error {
-                    Log.core.error("CoreData failed to load: \(error.localizedDescription)")
-                    continuation.resume(throwing: RuleStoreError.coreDataFailure(error))
-                } else {
-                    self.container.viewContext.automaticallyMergesChangesFromParent = true
-                    continuation.resume()
+        // Prevent actor reentrancy: set flag before the await so a second
+        // caller that enters while we're suspended won't double-load.
+        isLoaded = true
+
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                container.loadPersistentStores { [self] _, error in
+                    if let error {
+                        Log.core.error("CoreData failed to load: \(error.localizedDescription)")
+                        continuation.resume(throwing: RuleStoreError.coreDataFailure(error))
+                    } else {
+                        let ctx = self.container.viewContext
+                        ctx.automaticallyMergesChangesFromParent = true
+                        ctx.mergePolicy = NSMergePolicy.mergeByPropertyObjectTrump
+                        continuation.resume()
+                    }
                 }
             }
+        } catch {
+            isLoaded = false
+            throw error
         }
-        isLoaded = true
     }
 
 
@@ -130,6 +140,7 @@ actor RuleStore {
                     let result = try block(context)
                     continuation.resume(returning: result)
                 } catch {
+                    Log.core.error("CoreData perform failed: \(String(describing: error))")
                     continuation.resume(throwing: RuleStoreError.coreDataFailure(error))
                 }
             }

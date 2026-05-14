@@ -54,6 +54,7 @@ public final class Schedule: ObservableObject {
     private var connectors: [University: any Connector] = [:]
     private var refreshTasks: [University: Task<Void, Error>] = [:]
     private var statusSubscriptions: [University: AnyCancellable] = [:]
+    private var activeRefresh: Task<Void, Never>?
     
     private let keychainStore: KeychainStore
     private let defaultsStore: DefaultsStore
@@ -86,34 +87,32 @@ extension Schedule {
     /// and validates their sessions in parallel.
     private func bootstrap() async {
         let saved = defaultsStore.attachedUniversities
+        Log.core.fault("bootstrap: saved=\(saved.count)")
         guard !saved.isEmpty else {
             status = .empty
             return
         }
-        
-        // Restore cached profiles immediately so UI sees the user's name
-        // before any network call completes.
+
         profiles = defaultsStore.profileCache
-        
-        // Instantiate connectors and subscribe to their status publishers.
+
         for university in saved {
             let connector = makeConnector(for: university)
             connectors[university] = connector
             subscribeToStatus(of: connector)
         }
-        
-        // Bootstrap all connectors in parallel and load cached rules.
+
+        attachedUniversities = Set(connectors.keys)
+
         await withTaskGroup(of: Void.self) { group in
             for connector in connectors.values {
                 group.addTask { await connector.bootstrap() }
             }
-            group.addTask { [weak self] in
-                await self?.reloadItemsFromStorage()
-            }
         }
-        
-        attachedUniversities = Set(connectors.keys)
+
+        await reloadItemsFromStorage()
+        Log.core.fault("bootstrap: items=\(self.items.count), attached=\(self.attachedUniversities.count)")
         recomputeGlobalStatus()
+        Log.core.fault("bootstrap: status=\(String(describing: self.status))")
     }
     
     private func makeConnector(for university: University) -> any Connector {
@@ -226,7 +225,7 @@ extension Schedule {
         recomputeGlobalStatus()
 
         // Trigger initial refresh in background - don't block sign-in completion.
-        Task { try? await refresh(only: [university]) }
+        Task { await startRefresh(only: [university]) }
     }
     
 }
@@ -283,16 +282,13 @@ extension Schedule {
     /// Forces an immediate refresh of all attached universities,
     /// ignoring the 12-hour timer and rate-limit backoff.
     /// Typically called from pull-to-refresh.
-    ///
-    /// - Throws: The first critical error encountered. Non-critical errors
-    ///           (rate-limit, transient 5xx) are handled internally with backoff.
-    public func refresh() async throws {
-        try await refresh(only: attachedUniversities)
+    public func refresh() async {
+        await startRefresh(only: attachedUniversities)
     }
-    
+
     /// Performs a refresh only if needed: respects 12-hour per-source timer
     /// and rate-limit backoff. Safe to call from `.task` on every view appearance.
-    public func refreshIfNeeded() async throws {
+    public func refreshIfNeeded() async {
         let now = Date()
         let candidates = attachedUniversities.filter { university in
             let last = defaultsStore.lastRefreshAt[university] ?? Date.distantPast
@@ -300,13 +296,29 @@ extension Schedule {
             return now.timeIntervalSince(last) >= 12 * 3600
                 && now >= nextAllowed
         }
-        
+
         guard !candidates.isEmpty else { return }
-        try await refresh(only: candidates)
+        await startRefresh(only: candidates)
     }
-    
+
+    /// Launches a refresh in an unstructured Task so SwiftUI view lifecycle
+    /// cancellation doesn't kill in-flight network requests. If a refresh is
+    /// already running, awaits the existing one instead of starting a new one.
+    private func startRefresh(only universities: Set<University>) async {
+        if let existing = activeRefresh {
+            await existing.value
+            return
+        }
+        let task = Task {
+            await self.doRefresh(only: universities)
+        }
+        activeRefresh = task
+        await task.value
+        activeRefresh = nil
+    }
+
     /// Internal: refresh a specific subset in parallel.
-    private func refresh(only universities: Set<University>) async throws {
+    private func doRefresh(only universities: Set<University>) async {
         guard !universities.isEmpty else {
             Log.core.info("refresh skipped: no universities to refresh")
             return
@@ -314,17 +326,20 @@ extension Schedule {
         Log.core.info("refresh starting for \(universities.count) universities")
         isRefreshing = true
         defer { isRefreshing = false }
-        
-        try await withThrowingTaskGroup(of: Void.self) { group in
+
+        await withTaskGroup(of: Void.self) { group in
             for university in universities {
                 group.addTask { [weak self] in
-                    try await self?.refreshOne(university)
+                    do {
+                        try await self?.refreshOne(university)
+                    } catch {
+                        Log.core.fault("refresh: \(String(describing: university)) failed: \(String(describing: error))")
+                    }
                 }
             }
-            try await group.waitForAll()
         }
-        
-        Log.core.info("refresh finished, reloading items")
+
+        Log.core.fault("refresh done, reloading items")
         await reloadItemsFromStorage()
     }
     
@@ -353,7 +368,7 @@ extension Schedule {
             Log.core.error("refreshOne: refresh error: \(String(describing: error))")
             try handleRefreshError(error, for: university)
         } catch {
-            Log.core.error("refreshOne: unexpected error: \(error.localizedDescription)")
+            Log.core.error("refreshOne: unexpected error: \(String(describing: error))")
         }
     }
     
@@ -397,15 +412,14 @@ extension Schedule {
     private func reloadItemsFromStorage() async {
         do {
             let rules = try await ruleStore.load(for: attachedUniversities)
-            Log.core.info("loaded \(rules.count) rules from store, attached: \(self.attachedUniversities.count)")
+            Log.core.fault("reload: \(rules.count) rules for \(self.attachedUniversities.count) unis")
             let range = expansionRange()
             let expanded = Expand.expand(rules: rules, in: range)
-            Log.core.info("expanded to \(expanded.count) items")
             let deduplicated = Dedupe.dedupe(expanded)
             items = deduplicated.sorted { $0.startUTC < $1.startUTC }
-            Log.core.info("items set: \(self.items.count)")
+            Log.core.fault("reload: \(self.items.count) items after expand")
         } catch {
-            Log.core.error("reloadItemsFromStorage error: \(error.localizedDescription)")
+            Log.core.fault("reload FAILED: \(String(describing: error))")
         }
     }
     
