@@ -299,7 +299,11 @@ extension Schedule {
     
     /// Internal: refresh a specific subset in parallel.
     private func refresh(only universities: Set<University>) async throws {
-        guard !universities.isEmpty else { return }
+        guard !universities.isEmpty else {
+            Log.core.info("refresh skipped: no universities to refresh")
+            return
+        }
+        Log.core.info("refresh starting for \(universities.count) universities")
         isRefreshing = true
         defer { isRefreshing = false }
         
@@ -312,23 +316,33 @@ extension Schedule {
             try await group.waitForAll()
         }
         
+        Log.core.info("refresh finished, reloading items")
         await reloadItemsFromStorage()
     }
     
     private func refreshOne(_ university: University) async throws {
-        guard let connector = connectors[university] else { return }
+        Log.core.info("refreshOne for \(String(describing: university))")
+        guard let connector = connectors[university] else {
+            Log.core.error("refreshOne: no connector for \(String(describing: university))")
+            return
+        }
         
         do {
+            Log.core.info("refreshOne: ensureValidSession for \(String(describing: university))")
             try await connector.ensureValidSession()
             let range = refreshRange(for: university)
+            Log.core.info("refreshOne: fetchRules range \(range.start) to \(range.end)")
             let rules = try await connector.fetchRules(in: range)
+            Log.core.info("refreshOne: fetchRules returned \(rules.count) rules")
             try await ruleStore.save(rules, for: university)
+            Log.core.info("refreshOne: saved \(rules.count) rules for \(String(describing: university))")
             
             var last = defaultsStore.lastRefreshAt
             last[university] = Date()
             defaultsStore.lastRefreshAt = last
             
         } catch let error as ScheduleError {
+            Log.core.error("refreshOne: refresh error: \(String(describing: error))")
             try handleRefreshError(error, for: university)
         }
     }
@@ -373,12 +387,15 @@ extension Schedule {
     private func reloadItemsFromStorage() async {
         do {
             let rules = try await ruleStore.load(for: attachedUniversities)
+            Log.core.info("loaded \(rules.count) rules from store, attached: \(self.attachedUniversities.count)")
             let range = expansionRange()
             let expanded = Expand.expand(rules: rules, in: range)
+            Log.core.info("expanded to \(expanded.count) items")
             let deduplicated = Dedupe.dedupe(expanded)
             items = deduplicated.sorted { $0.startUTC < $1.startUTC }
+            Log.core.info("items set: \(self.items.count)")
         } catch {
-            // Log via OSLog. Items remain at last known value.
+            Log.core.error("reloadItemsFromStorage error: \(error.localizedDescription)")
         }
     }
     

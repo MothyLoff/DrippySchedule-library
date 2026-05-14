@@ -209,16 +209,20 @@ actor HSEConnector: Connector {
     // MARK: - Fetching rules
     
     func fetchRules(in range: DateInterval) async throws -> [Rule] {
+        Log.core.debug("fetchRules: entered")
         guard let tokens else {
             throw ScheduleError.internalError(reason: "No tokens for fetchRules")
         }
         guard let profile else {
             throw ScheduleError.internalError(reason: "No profile for fetchRules")
         }
+        Log.core.debug("fetchRules: got post guards")
         
         // HSE returns lessons per week. We fetch all weeks intersecting the range.
         let weeks = Self.mondays(in: range)
         var allLessons: [HSELessonDTO] = []
+        
+        Log.core.debug("fetchRules: pre appending")
         
         for monday in weeks {
             let lessons = try await fetchLessons(
@@ -229,6 +233,8 @@ actor HSEConnector: Connector {
             allLessons.append(contentsOf: lessons)
         }
         
+        Log.core.debug("fetchRules: got post appending")
+        
         // Fold flat events into recurring rules.
         return Fold.fold(events: allLessons, university: .hse)
     }
@@ -238,6 +244,9 @@ actor HSEConnector: Connector {
         email: String,
         accessToken: String
     ) async throws -> [HSELessonDTO] {
+        
+        Log.core.debug("fetchLessons: entered")
+        
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withFullDate]
         let dateString = formatter.string(from: monday)
@@ -252,6 +261,8 @@ actor HSEConnector: Connector {
         request.httpMethod = "GET"
         applyMandatoryHeaders(to: &request)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        
+        Log.core.debug("fetchLessons: post-request")
         
         do {
             return try await httpClient.send(request, decoding: [HSELessonDTO].self)

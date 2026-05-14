@@ -34,11 +34,15 @@ final class HTTPClient: Sendable {
     /// Sends an arbitrary URLRequest and decodes the response body as `T`.
     /// Returns the decoded value on success, throws HTTPError otherwise.
     func send<T: Decodable>(_ request: URLRequest, decoding: T.Type) async throws -> T {
+        Log.core.debug("HTTPClient.send: entered")
         let (data, http) = try await rawSend(request)
+        Log.core.debug("HTTPClient.send: await rawSend")
         try Self.validateStatus(http, data: data)
+        Log.core.debug("HTTPClient.send: tried validateStatus successfully")
         return try Self.decode(T.self, from: data)
     }
     
+    // TODO: - causes a <refresh error: networkUnavailable>
     /// Sends a request with form-urlencoded body composed from the given fields.
     /// Convenience for token endpoints and Keycloak form posts.
     func sendForm<T: Decodable>(_ request: URLRequest,
@@ -46,8 +50,10 @@ final class HTTPClient: Sendable {
                                 decoding: T.Type) async throws -> T {
         var mutated = request
         mutated.httpMethod = "POST"
-        mutated.setValue("application/x-www-form-urlencoded",
-                         forHTTPHeaderField: "Content-Type")
+        mutated.setValue(
+            "application/x-www-form-urlencoded",
+            forHTTPHeaderField: "Content-Type"
+        )
         mutated.httpBody = Self.encodeForm(fields)
         return try await send(mutated, decoding: decoding)
     }
@@ -56,19 +62,25 @@ final class HTTPClient: Sendable {
     /// Used for endpoints that return HTML or non-JSON content (CU auth pages,
     /// callback redirects), and for following 302 redirects manually.
     func rawSend(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        Log.core.debug("HTTPClient.rawSend: entered")
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
         } catch let urlError as URLError {
+            Log.network.error("HTTPClient.rawSend: urlError code = \(urlError.code.rawValue)")
             throw HTTPError(urlError: urlError)
         } catch {
+            Log.network.error("HTTPClient.rawSend: caught \(error.localizedDescription)")
             throw HTTPError.network(underlying: error)
         }
+        Log.core.debug("HTTPClient.rawSend: got (data, response)")
         
         guard let http = response as? HTTPURLResponse else {
+            Log.core.debug("HTTPClient.rawSend: HTTPError.other(statusCode: -1)")
             throw HTTPError.other(statusCode: -1)
         }
+        
         return (data, http)
     }
     

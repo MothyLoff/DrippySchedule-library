@@ -77,6 +77,7 @@ final class RuleStore: @unchecked Sendable {
     ///
     /// - Throws: RuleStoreError.coreDataFailure on save failure.
     func save(_ rules: [Rule], for university: University) async throws {
+        Log.core.trace("RuleStore.save: entered. rules \(rules.count)")
         try await perform { context in
             try Self.deleteRules(for: university, in: context)
             for rule in rules {
@@ -85,6 +86,7 @@ final class RuleStore: @unchecked Sendable {
             }
             try context.save()
         }
+        Log.core.trace("RuleStore.save: entered left")
     }
     
     /// Deletes all rules for the given university.
