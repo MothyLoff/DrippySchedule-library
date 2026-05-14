@@ -307,7 +307,7 @@ actor HSEConnector: Connector {
     /// Applies User-Agent, x-ios-build and Accept-Language headers required by
     /// HSE's WAF. Allows runtime override via DefaultsStore.hseHeaderOverride.
     private func applyMandatoryHeaders(to request: inout URLRequest) {
-        let override = defaultsStore.hseHeaderOverride
+        let override = defaultsStore.readHSEHeaderOverride()
         let userAgent = override?.userAgent ?? HSEConstants.defaultUserAgent
         let iOSBuild = override?.xIOSBuild ?? HSEConstants.defaultIOSBuild
         

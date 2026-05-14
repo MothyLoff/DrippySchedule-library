@@ -78,27 +78,45 @@ struct CookieJar: Codable, Hashable, Sendable {
     
     // MARK: - Ingesting Set-Cookie headers
     
-    /// Parses `Set-Cookie` header values from a response and updates the jar.
-    /// Existing cookies with the same (name, domain, path) triple are replaced
-    /// atomically - this is how RFC 6265 §5.3 step 11 defines update semantics.
-    mutating func ingest(setCookieHeaders: [String], from url: URL) {
-        guard let host = url.host?.lowercased() else { return }
-        
-        for rawHeader in setCookieHeaders {
-            guard let parsed = Self.parseSetCookie(rawHeader, requestHost: host) else {
-                continue
-            }
-            // Replace any existing cookie with same identity tuple.
+    /// Ingests cookies from an `HTTPURLResponse`, correctly handling multiple
+    /// `Set-Cookie` headers (which `allHeaderFields` coalesces into one entry).
+    /// Uses Apple's `HTTPCookie` parser as the source of truth.
+    mutating func ingest(from response: HTTPURLResponse) {
+        guard let url = response.url else { return }
+        let headerFields = response.allHeaderFields as? [String: String] ?? [:]
+        let httpCookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
+        ingest(httpCookies: httpCookies)
+    }
+
+    /// Converts Foundation `HTTPCookie` objects into persisted cookies and
+    /// merges them into the jar. Existing cookies with the same (name, domain,
+    /// path) triple are replaced atomically per RFC 6265 §5.3 step 11.
+    mutating func ingest(httpCookies: [HTTPCookie]) {
+        for cookie in httpCookies {
+            let domain = cookie.domain.lowercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let path = cookie.path.isEmpty ? "/" : cookie.path
+            let expires: Date? = cookie.expiresDate
+
             cookies.removeAll { existing in
-                existing.name == parsed.name
-                    && existing.domain == parsed.domain
-                    && existing.path == parsed.path
+                existing.name == cookie.name
+                    && existing.domain == domain
+                    && existing.path == path
             }
-            // If the new cookie is "delete" (expires in the past), don't add it.
-            if let expires = parsed.expires, expires <= Date() {
+
+            if let expires, expires <= Date() {
                 continue
             }
-            cookies.append(parsed)
+
+            cookies.append(PersistedCookie(
+                name: cookie.name,
+                value: cookie.value,
+                domain: domain,
+                path: path,
+                expires: expires,
+                secure: cookie.isSecure,
+                httpOnly: cookie.isHTTPOnly
+            ))
         }
     }
     

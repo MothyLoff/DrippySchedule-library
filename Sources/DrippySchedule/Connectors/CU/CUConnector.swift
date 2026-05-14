@@ -65,15 +65,23 @@ actor CUConnector: Connector {
         self.cookieJar = CookieJar()
     }
     
-    /// Custom URLSession with system cookie handling disabled.
-    /// We manage cookies ourselves through CookieJar so they live in Keychain
-    /// rather than in unencrypted Library/Cookies/Cookies.binarycookies.
+    /// Custom URLSession with cookies and automatic redirects disabled.
+    /// Cookies are managed via CookieJar (persisted to Keychain).
+    /// Redirects are followed manually by `getFollowing` so that cookies
+    /// are applied on each hop — URLSession's auto-redirect drops them
+    /// because httpCookieStorage is nil.
+    private static let noRedirectDelegate = NoRedirectDelegate()
+
     private static func makeSessionWithoutCookies() -> URLSession {
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
-        return URLSession(configuration: config)
+        return URLSession(
+            configuration: config,
+            delegate: noRedirectDelegate,
+            delegateQueue: nil
+        )
     }
     
     
@@ -294,17 +302,11 @@ actor CUConnector: Connector {
             URLQueryItem(name: "scope", value: CUConstants.scope),
             URLQueryItem(name: "redirect_uri", value: CUConstants.redirectURI)
         ]
-        
-        var request = URLRequest(url: components.url!)
-        request.httpMethod = "GET"
-        applyCookies(to: &request)
-        
-        let (data, response) = try await httpClient.rawSend(request)
-        ingestCookies(from: response)
-        
+
+        let (data, _) = try await getFollowingData(components.url!)
         return String(data: data, encoding: .utf8) ?? ""
     }
-    
+
     private func postForm(to url: URL, fields: [String: String]) async throws -> String {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -314,32 +316,45 @@ actor CUConnector: Connector {
         request.setValue("\(CUConstants.idpURL)/", forHTTPHeaderField: "Referer")
         request.httpBody = HTTPClient.encodeForm(fields)
         applyCookies(to: &request)
-        
+
         let (data, response) = try await httpClient.rawSend(request)
         ingestCookies(from: response)
-        
+
+        if (300..<400).contains(response.statusCode),
+           let location = response.value(forHTTPHeaderField: "Location"),
+           let next = URL(string: location, relativeTo: url) {
+            let (redirectData, _) = try await getFollowingData(next)
+            return String(data: redirectData, encoding: .utf8) ?? ""
+        }
+
         return String(data: data, encoding: .utf8) ?? ""
     }
     
     /// Follows a redirect chain manually, capturing all cookies along the way.
     /// Used for the post-OTP callback that sets the main session cookies.
-    private func getFollowing(_ initialURL: URL, maxRedirects: Int = 5) async throws {
+    private func getFollowing(_ initialURL: URL) async throws {
+        _ = try await getFollowingData(initialURL)
+    }
+
+    /// Follows a redirect chain manually, returning the final response body.
+    /// Cookies are applied on each hop so that session cookies propagate correctly.
+    private func getFollowingData(_ initialURL: URL, maxRedirects: Int = 10) async throws -> (Data, HTTPURLResponse) {
         var currentURL = initialURL
         for _ in 0..<maxRedirects {
             var request = URLRequest(url: currentURL)
             request.httpMethod = "GET"
             applyCookies(to: &request)
-            
-            let (_, response) = try await httpClient.rawSend(request)
+
+            let (data, response) = try await httpClient.rawSend(request)
             ingestCookies(from: response)
-            
+
             if (300..<400).contains(response.statusCode),
                let location = response.value(forHTTPHeaderField: "Location"),
                let next = URL(string: location, relativeTo: currentURL) {
                 currentURL = next
                 continue
             }
-            return
+            return (data, response)
         }
         throw ScheduleError.internalError(reason: "Too many redirects in callback chain")
     }
@@ -378,16 +393,7 @@ actor CUConnector: Connector {
     }
     
     private func ingestCookies(from response: HTTPURLResponse) {
-        guard let url = response.url else { return }
-        let setCookies = response.allHeaderFields
-            .compactMap { key, value -> String? in
-                guard let keyString = key as? String,
-                      keyString.lowercased() == "set-cookie",
-                      let valueString = value as? String else { return nil }
-                return valueString
-            }
-        guard !setCookies.isEmpty else { return }
-        cookieJar.ingest(setCookieHeaders: setCookies, from: url)
+        cookieJar.ingest(from: response)
     }
     
     
@@ -504,6 +510,19 @@ actor CUConnector: Connector {
         default:          return nil
         }
     }
-    
-    
+
+
+}
+
+
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
 }

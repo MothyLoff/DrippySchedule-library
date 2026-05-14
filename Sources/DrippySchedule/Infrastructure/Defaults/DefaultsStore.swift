@@ -19,18 +19,13 @@ import Foundation
 ///   - Keychain:     tokens, cookies. Sensitive credentials.
 ///
 ///
-/// !!!!!!!!!!!!!!!!!!!!!!!!!!!!
-/// Thread safety: this type is `@unchecked Sendable` under the invariant that
-/// all writes happen from `Schedule` (which is @MainActor). Reads from other
-/// actors (connectors) are safe due to UserDefaults atomicity. If you ever
-/// write to DefaultsStore from a non-MainActor context, switch to actor or
-/// add an internal NSLock.
-final class DefaultsStore: @unchecked Sendable {
+@MainActor
+final class DefaultsStore: Sendable {
     
     
     // MARK: - Configuration
     
-    private let defaults: UserDefaults
+    private nonisolated(unsafe) let defaults: UserDefaults
     
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -100,6 +95,13 @@ final class DefaultsStore: @unchecked Sendable {
     var hseHeaderOverride: HSEHeaderOverride? {
         get { decode(HSEHeaderOverride.self, forKey: Key.hseHeaderOverride) }
         set { encode(newValue, forKey: Key.hseHeaderOverride) }
+    }
+
+    /// Thread-safe read of hseHeaderOverride for use from non-MainActor contexts.
+    /// Safe because UserDefaults reads are atomic.
+    nonisolated func readHSEHeaderOverride() -> HSEHeaderOverride? {
+        guard let data = defaults.data(forKey: Key.hseHeaderOverride) else { return nil }
+        return try? JSONDecoder().decode(HSEHeaderOverride.self, from: data)
     }
     
     

@@ -161,26 +161,28 @@ extension Schedule {
         
         // Block double-attachment only if the existing one is functional.
         // .needsReauth is a legitimate re-auth case - allow it to proceed.
-        if let existing = statusByUniversity[university],
-           existing != .needsReauth(reason: .refreshTokenExpired),
-           existing != .needsReauth(reason: .cookieExpired),
-           existing != .needsReauth(reason: .revokedByServer),
-           existing != .needsReauth(reason: .unknown) {
-            throw ScheduleError.alreadyAttached(university)
+        if let existing = statusByUniversity[university] {
+            if case .needsReauth = existing {
+                // Allow re-auth to proceed.
+            } else {
+                throw ScheduleError.alreadyAttached(university)
+            }
         }
         
         // Reuse existing connector if it was just sitting in .needsReauth,
-        // otherwise create fresh.
+        // otherwise create fresh. Don't store new connectors in `connectors`
+        // until auth succeeds — avoids polluting statusByUniversity mid-flow.
+        let isExisting = connectors[university] != nil
         let connector = connectors[university] ?? makeConnector(for: university)
-        if connectors[university] == nil {
-            connectors[university] = connector
-            subscribeToStatus(of: connector)
-        }
-        
+
         let authState = try await connector.beginAuth(email: email, password: password)
-        
+
         switch authState {
         case .completed(let profile):
+            if !isExisting {
+                connectors[university] = connector
+                subscribeToStatus(of: connector)
+            }
             await handleSuccessfulAuth(university: university, profile: profile)
             return SignInFlow(
                 university: university,
@@ -189,7 +191,7 @@ extension Schedule {
                 connector: connector,
                 onCompleted: nil
             )
-            
+
         case .needsOTP:
             return SignInFlow(
                 university: university,
@@ -197,6 +199,10 @@ extension Schedule {
                 schedule: self,
                 connector: connector,
                 onCompleted: { [weak self] profile in
+                    if !isExisting {
+                        self?.connectors[university] = connector
+                        self?.subscribeToStatus(of: connector)
+                    }
                     await self?.handleSuccessfulAuth(university: university, profile: profile)
                 }
             )
@@ -208,15 +214,17 @@ extension Schedule {
     private func handleSuccessfulAuth(university: University, profile: UserProfile) async {
         profiles[university] = profile
         attachedUniversities.insert(university)
-        
+
         var savedSet = defaultsStore.attachedUniversities
         savedSet.insert(university)
         defaultsStore.attachedUniversities = savedSet
-        
+
         var cache = defaultsStore.profileCache
         cache[university] = profile
         defaultsStore.profileCache = cache
-        
+
+        recomputeGlobalStatus()
+
         // Trigger initial refresh in background - don't block sign-in completion.
         Task { try? await refresh(only: [university]) }
     }
@@ -344,6 +352,8 @@ extension Schedule {
         } catch let error as ScheduleError {
             Log.core.error("refreshOne: refresh error: \(String(describing: error))")
             try handleRefreshError(error, for: university)
+        } catch {
+            Log.core.error("refreshOne: unexpected error: \(error.localizedDescription)")
         }
     }
     

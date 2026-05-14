@@ -42,7 +42,6 @@ final class HTTPClient: Sendable {
         return try Self.decode(T.self, from: data)
     }
     
-    // TODO: - causes a <refresh error: networkUnavailable>
     /// Sends a request with form-urlencoded body composed from the given fields.
     /// Convenience for token endpoints and Keycloak form posts.
     func sendForm<T: Decodable>(_ request: URLRequest,
